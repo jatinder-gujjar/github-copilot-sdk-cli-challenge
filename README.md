@@ -1,6 +1,6 @@
 # SDK Challenge — Sonar Auto-Fix Platform
 
-Automated pipeline that ingests SonarQube/SonarCloud code-quality issues via an Excel-based intermediary and resolves them autonomously using the **GitHub Copilot (GHCP) SDK CLI**.
+Automated pipeline that ingests SonarQube/SonarCloud code-quality issues via an Excel-based intermediary, **clones the target GitHub repository** identified from each issue's `component` field, and resolves the issues autonomously using the **GitHub Copilot (GHCP) SDK CLI**.
 
 ---
 
@@ -24,28 +24,30 @@ High-level view of all actors and systems involved.
 graph TB
     subgraph External["External Systems"]
         SQ["☁️ SonarQube / SonarCloud\n─────────────────\nStatic analysis engine\nHosts code-quality issues\nExposes REST API"]
-        GH["🐙 GitHub Repository\n─────────────────\nSource code host\nPR / commit target"]
+        GH_TARGET["🐙 Target GitHub Repository\n─────────────────\nRepo that contains the bugs\nDerived from component field\nCloned locally for patching"]
+        GH_PR["🐙 Target GitHub Repository\n─────────────────\n(PR / commit target)\nFix branch pushed here\nPull Request opened"]
         GHCP["🤖 GitHub Copilot SDK CLI\n─────────────────\nAI-powered fix engine\nAccepts issue context\nProduces code patches"]
     end
 
     subgraph Platform["Auto-Fix Platform  (this repo)"]
         DL["📥 Sonar Issue Downloader\n─────────────────\n[Existing Application]\nPolls Sonar REST API\nWrites issues to Excel"]
-        XL[("📊 Issues Excel Workbook\n─────────────────\nShared intermediary\nTask queue / audit log")]
-        APP["⚙️ Auto-Fix Application\n─────────────────\n[This Application]\nReads open issues\nOrchestrates fix loop\nUpdates status in Excel"]
+        XL[("📊 Issues Excel Workbook\n─────────────────\nSheet 1: Instructions\nSheet 2: Rules master list\nSheet 3…N: Issues per rule")]
+        APP["⚙️ Auto-Fix Application\n─────────────────\n[This Application]\nParses component field\nClones target repo\nOrchestrates fix loop\nUpdates status in Excel"]
     end
 
     DEV["👤 Developer / CI Pipeline"]
 
     SQ -- "REST API\n(issues, rules, severity)" --> DL
-    DL -- "Writes rows\n(one issue = one row)" --> XL
-    XL -- "Reads open issues" --> APP
-    APP -- "Clones / checks out repo" --> GH
+    DL -- "Writes rows to\nRules + per-rule sheets" --> XL
+    XL -- "Reads OPEN issues\nacross all rule sheets" --> APP
+    APP -- "Parses component field\nClones / checks out repo" --> GH_TARGET
     APP -- "Calls CLI with\nfile + rule + snippet" --> GHCP
     GHCP -- "Returns patch /\nsuggested fix" --> APP
-    APP -- "Commits fix,\nopens Pull Request" --> GH
-    APP -- "Updates status column\nin Excel" --> XL
-    DEV -- "Reviews PR,\nmerges or rejects" --> GH
+    APP -- "Commits fix branch,\nopens Pull Request" --> GH_PR
+    DEV -- "Reviews PR,\nmerges or rejects" --> GH_PR
     DEV -- "Triggers pipeline\nor runs locally" --> APP
+
+    GH_TARGET -. "same repo" .- GH_PR
 ```
 
 ---
@@ -59,15 +61,16 @@ flowchart LR
     A([🔍 Sonar Scan\nruns on repo]) -->|Issues detected| B[Sonar Issue\nDownloader App]
     B -->|Fetches via\nREST API| C[(SonarQube /\nSonarCloud)]
     C -->|JSON issue list| B
-    B -->|Appends rows| D[(Excel Workbook\nissues.xlsx)]
+    B -->|Writes Rules sheet\n+ per-rule sheets| D[(Excel Workbook\nissues.xlsx)]
 
-    D -->|Read open rows\nStatus = OPEN| E[Auto-Fix\nApplication]
+    D -->|Read OPEN rows\nfrom all rule sheets| E[Auto-Fix\nApplication]
 
-    E -->|For each issue| F{Issue\nactionable?}
+    E -->|Parse component field\nExtract repo + branch + path| E2[Component\nParser]
+    E2 -->|repo URL + branch + file path| F{Issue\nactionable?}
     F -- No --> G[Mark SKIPPED\nin Excel]
-    F -- Yes --> H[Checkout branch\nin Git repo]
+    F -- Yes --> H[Clone / pull\ntarget Git repo\ncheck out branch]
 
-    H --> I[Invoke\nGHCP SDK CLI]
+    H --> I[Invoke\nGHCP SDK CLI\nwith file + rule + snippet]
     I -->|Patch output| J{Patch\nvalid?}
 
     J -- No --> K[Mark FAILED\nin Excel]
@@ -75,8 +78,8 @@ flowchart LR
     L --> M[Run local\nlint / build check]
 
     M -->|Fails| K
-    M -->|Passes| N[Commit & Push\nfix branch]
-    N --> O[Open Pull Request\non GitHub]
+    M -->|Passes| N[Commit & Push\nfix branch to\ntarget repo]
+    N --> O[Open Pull Request\non target repo]
     O --> P[Mark FIXED /\nPR_RAISED in Excel]
 
     P --> Q([👤 Developer\nreviews PR])
@@ -94,7 +97,8 @@ graph TB
         direction TB
 
         subgraph Ingestion["Ingestion Layer"]
-            EXR["ExcelReader\n────────────\nLoads issues.xlsx\nFilters by Status = OPEN\nMaps rows → IssueModel"]
+            EXR["ExcelReader\n────────────\nLoads issues.xlsx\nReads Rules sheet (Sheet 2)\nIterates per-rule sheets (3…N)\nFilters rows where status = OPEN\nMaps rows → IssueModel"]
+            CMP["ComponentParser\n────────────\nParses component field\nExtracts: repo name, branch\nExtracts: relative file path\nResolves git clone URL"]
         end
 
         subgraph Orchestration["Orchestration Layer"]
@@ -103,19 +107,20 @@ graph TB
         end
 
         subgraph Execution["Fix Execution Layer"]
-            GIT["GitManager\n────────────\nClone / pull repo\nCreate fix branch\nCommit & push patch"]
+            GIT["GitManager\n────────────\nClones target repo (from component)\nChecks out specified branch\nCreates fix branch\nCommits & pushes patch"]
             CLI["GHCPCLIAdapter\n────────────\nBuilds CLI command\nPasses file + rule + snippet\nParses patch response"]
             VAL["PatchValidator\n────────────\nApplies patch to temp copy\nRuns lint / build hooks\nGo / no-go decision"]
         end
 
         subgraph Output["Output Layer"]
-            PRG["PRGenerator\n────────────\nCreates GitHub PR\nAttaches Sonar issue ref\nAdds review labels"]
-            EXW["ExcelWriter\n────────────\nUpdates Status column\nWrites PR URL, timestamp\nRecords fix summary"]
+            PRG["PRGenerator\n────────────\nCreates GitHub PR on target repo\nAttaches Sonar issue ref\nAdds review labels"]
+            EXW["ExcelWriter\n────────────\nUpdates status in rule sheet row\nWrites PR URL, timestamp\nRecords fix summary"]
             LOG["Logger / Reporter\n────────────\nStructured JSON logs\nSummary report per run"]
         end
     end
 
-    EXR -->|IssueModel&#91;&#93;| ORC
+    EXR -->|IssueModel&#91;&#93;| CMP
+    CMP -->|repo URL + branch + filePath| ORC
     ORC --> FILT
     FILT -->|Filtered issues| GIT
     GIT -->|Repo path + branch| CLI
@@ -129,7 +134,7 @@ graph TB
     classDef layer fill:#1e3a5f,color:#e8f4f8,stroke:#4a90d9
     classDef module fill:#0d2137,color:#cce7ff,stroke:#2a6496
     class Ingestion,Orchestration,Execution,Output layer
-    class EXR,ORC,FILT,GIT,CLI,VAL,PRG,EXW,LOG module
+    class EXR,CMP,ORC,FILT,GIT,CLI,VAL,PRG,EXW,LOG module
 ```
 
 ---
@@ -138,41 +143,47 @@ graph TB
 
 ### 4.1 Excel Workbook Structure
 
+The workbook contains the following sheets:
+
+| Sheet | Name | Purpose |
+|---|---|---|
+| 1 | **Instructions** | Human-readable guidance on how to use the workbook — not consumed by the application |
+| 2 | **Rules** | Master list of Sonar rules exported for this project; one row per unique rule |
+| 3…N | **&lt;RuleName&gt;** | One sheet per rule (named after the rule key); contains all individual issues for that rule |
+
 ```mermaid
 erDiagram
-    ISSUES_SHEET {
-        string  IssueKey        "Sonar issue key (PK)"
-        string  ProjectKey      "Sonar project key"
-        string  Repository      "GitHub repo (owner/repo)"
-        string  Branch          "Target branch"
-        string  FilePath        "Relative file path"
-        int     StartLine       "Issue start line"
-        int     EndLine         "Issue end line"
-        string  RuleKey         "e.g. java:S1234"
-        string  Severity        "BLOCKER|CRITICAL|MAJOR|MINOR|INFO"
-        string  Type            "BUG|VULNERABILITY|CODE_SMELL"
-        string  Message         "Sonar issue message"
-        string  CodeSnippet     "Offending source lines"
-        string  Status          "OPEN|IN_PROGRESS|FIXED|FAILED|SKIPPED"
-        string  FixBranch       "Git branch created for fix"
-        string  PullRequestURL  "GitHub PR link"
-        string  FixSummary      "GHCP fix description"
-        datetime CreatedAt      "Row created timestamp"
-        datetime UpdatedAt      "Last updated timestamp"
-        int     RetryCount      "Number of fix attempts"
+    RULES_SHEET {
+        string  key         "Sonar issue key (PK) — e.g. af9991c2-..."
+        string  severity    "BLOCKER | CRITICAL | MAJOR | MINOR | INFO"
+        string  message     "Human-readable rule description / fix hint"
+        int     line        "Source line number where the issue was detected"
+        string  component   "repoName:branch:src/path/to/File.cs — encodes repo, branch and file"
+        string  assigneeU   "Sonar assignee username (optional)"
+        string  assignee    "Sonar assignee display name (optional)"
+        string  status      "Current Sonar status: OPEN | CONFIRMED | RESOLVED | CLOSED"
     }
 
-    SUMMARY_SHEET {
-        datetime RunDate        "Pipeline run date"
-        int      TotalIssues    "Issues read this run"
-        int      Fixed          "Successfully fixed"
-        int      Failed         "Fix attempts failed"
-        int      Skipped        "Not actionable"
-        string   ReportPath     "Link to detailed log"
+    ISSUE_DETAIL_SHEET {
+        string  key         "Sonar issue key (PK) — same as Rules sheet"
+        string  severity    "BLOCKER | CRITICAL | MAJOR | MINOR | INFO"
+        string  message     "Issue-specific message (may differ from rule message)"
+        int     line        "Source line number"
+        string  component   "repoName:branch:src/path/to/File.cs"
+        string  assigneeU   "Sonar assignee username (optional)"
+        string  assignee    "Sonar assignee display name (optional)"
+        string  status      "OPEN | CONFIRMED | RESOLVED | CLOSED"
     }
 
-    ISSUES_SHEET ||--o{ SUMMARY_SHEET : "aggregated-into"
+    RULES_SHEET ||--o{ ISSUE_DETAIL_SHEET : "expanded-into (one sheet per rule)"
 ```
+
+> **`component` field format** — The `component` column encodes the full location of the issue as a colon-separated string:
+> ```
+> <RepoName>:<Branch>:src/relative/path/to/File.cs
+> ```
+> For example: `EMRSN-MSOL-MAS-API_main:src/api/Mas.Api.WebApi/Program.cs`
+> The application parses this field to determine **which git repository to clone**, **which branch to check out**, and **which file to pass to the GHCP SDK CLI**.
 
 ### 4.2 Issue Status Lifecycle
 
@@ -212,6 +223,7 @@ sequenceDiagram
     autonumber
 
     participant EXR  as ExcelReader
+    participant CMP  as ComponentParser
     participant ORC  as IssueOrchestrator
     participant FILT as IssueFilter
     participant GIT  as GitManager
@@ -219,37 +231,44 @@ sequenceDiagram
     participant VAL  as PatchValidator
     participant PRG  as PRGenerator
     participant EXW  as ExcelWriter
-    participant GH   as GitHub API
+    participant GH   as Target GitHub Repo
 
-    EXR->>ORC: IssueModel[] (Status=OPEN)
-    ORC->>EXW: Set Status = IN_PROGRESS
+    EXR->>ORC: IssueModel[] (status=OPEN, from Rules + per-rule sheets)
+    ORC->>CMP: Parse component field\n(e.g. SONAR_PROJECT:src/api/.../Program.cs)
+    CMP-->>ORC: repoURL, branch, filePath
+
+    ORC->>EXW: Set status = IN_PROGRESS
     ORC->>FILT: Filter(issue)
 
     alt Issue not actionable
         FILT-->>ORC: Rejected (reason)
-        ORC->>EXW: Set Status = SKIPPED
+        ORC->>EXW: Set status = SKIPPED
     else Issue actionable
         FILT-->>ORC: Accepted
-        ORC->>GIT: CreateFixBranch(repo, branch)
-        GIT-->>ORC: branchReady
+        ORC->>GIT: CloneRepo(repoURL, branch)
+        GIT->>GH: git clone <repoURL> --branch <branch>
+        GH-->>GIT: Local working copy
+        GIT->>GIT: CreateFixBranch(autofix/<key>)
+        GIT-->>ORC: branchReady, localRepoPath
 
-        ORC->>CLI: ghcp fix --file <path> --rule <key>\n         --line <n> --snippet "<code>"
+        ORC->>CLI: ghcp fix --file <filePath> --rule <key>\n         --line <n> --snippet "<code>"
         CLI-->>ORC: patch.diff (or error)
 
         alt CLI returns error
-            ORC->>EXW: Set Status = FAILED, log error
+            ORC->>EXW: Set status = FAILED, log error
         else Patch received
-            ORC->>VAL: ValidatePatch(patch, repo)
+            ORC->>VAL: ValidatePatch(patch, localRepoPath)
             VAL->>VAL: Apply patch to temp working dir
             VAL->>VAL: Run lint / build hooks
 
             alt Validation fails
                 VAL-->>ORC: Invalid (build error)
                 ORC->>GIT: DeleteFixBranch
-                ORC->>EXW: Set Status = FAILED, RetryCount++
+                ORC->>EXW: Set status = FAILED, RetryCount++
             else Validation passes
                 VAL-->>ORC: Valid
                 ORC->>GIT: CommitAndPush(patch, message)
+                GIT->>GH: git push fix branch
                 GIT-->>ORC: commitSHA
 
                 ORC->>PRG: OpenPullRequest(branch, issueKey)
@@ -257,7 +276,7 @@ sequenceDiagram
                 GH-->>PRG: PR URL
 
                 PRG-->>ORC: PR URL
-                ORC->>EXW: Set Status = FIXED, PullRequestURL, FixSummary
+                ORC->>EXW: Set status = FIXED, PullRequestURL, FixSummary
             end
         end
     end
@@ -353,10 +372,15 @@ graph TB
 |---|---|
 | **GHCP SDK CLI** | GitHub Copilot SDK command-line interface used to generate code fixes |
 | **Sonar Issue Downloader** | Existing application that polls the Sonar REST API and writes issues to the Excel workbook |
-| **Auto-Fix Application** | New application in this repository; reads Excel, drives the fix loop |
-| **IssueModel** | Internal data transfer object representing one row from the Excel sheet |
+| **Auto-Fix Application** | New application in this repository; reads Excel, clones target repos, drives the fix loop |
+| **Target Repository** | The GitHub repository that contains the buggy code; identified by parsing the `component` field in the Excel issue row |
+| **component field** | Excel column encoding the target repo, branch, and file path as `<RepoName>:<Branch>:src/path/File.cs` |
+| **ComponentParser** | Module that splits the `component` field into a git clone URL, branch name, and relative file path |
+| **IssueModel** | Internal data transfer object representing one row from a per-rule Excel sheet |
+| **Rules Sheet** | Sheet 2 of the workbook; master list of Sonar rules, one row per unique rule key |
+| **Per-Rule Sheet** | Sheets 3…N, each named after a rule key; contains all individual issue rows for that rule |
 | **Patch** | A unified diff output produced by the GHCP SDK CLI representing the proposed fix |
-| **Fix Branch** | A short-lived Git branch created per issue, named e.g. `autofix/SONAR-1234` |
+| **Fix Branch** | A short-lived Git branch created per issue in the target repo, named e.g. `autofix/af9991c2` |
 | **Allow-list** | Configurable set of Sonar rule keys that the Auto-Fix Application is permitted to attempt |
 
 ---
@@ -367,23 +391,26 @@ graph TB
 sdk-challenge/
 ├── README.md                    ← this file (architecture diagrams)
 ├── config/
-│   ├── settings.yaml            ← thresholds, allow-list, retry config
+│   ├── settings.yaml            ← thresholds, allow-list, retry config, git credentials
 │   └── rules-allowlist.txt      ← Sonar rule keys eligible for auto-fix
 ├── data/
-│   └── issues.xlsx              ← shared Excel workbook (sample)
+│   └── issues.xlsx              ← Excel workbook (Sheet1: Instructions,
+│                                   Sheet2: Rules, Sheet3…N: per-rule issues)
 ├── src/
 │   ├── ingestion/
-│   │   └── excel_reader.py      ← ExcelReader module
+│   │   ├── excel_reader.py      ← ExcelReader — reads Rules sheet + per-rule sheets
+│   │   └── component_parser.py  ← ComponentParser — parses component field into
+│   │                               repo URL, branch, and file path
 │   ├── orchestration/
 │   │   ├── orchestrator.py      ← IssueOrchestrator
 │   │   └── issue_filter.py      ← IssueFilter
 │   ├── execution/
-│   │   ├── git_manager.py       ← GitManager
+│   │   ├── git_manager.py       ← GitManager — clones target repo, creates fix branch
 │   │   ├── ghcp_cli_adapter.py  ← GHCPCLIAdapter (wraps SDK CLI)
 │   │   └── patch_validator.py   ← PatchValidator
 │   └── output/
-│       ├── pr_generator.py      ← PRGenerator
-│       ├── excel_writer.py      ← ExcelWriter
+│       ├── pr_generator.py      ← PRGenerator — opens PR on target repo
+│       ├── excel_writer.py      ← ExcelWriter — updates per-rule sheet rows
 │       └── logger.py            ← structured logging
 ├── tests/
 └── .github/
