@@ -115,7 +115,7 @@ graph TB
         end
     end
 
-    EXR -->|IssueModel[]| ORC
+    EXR -->|IssueModel&#91;&#93;| ORC
     ORC --> FILT
     FILT -->|Filtered issues| GIT
     GIT -->|Repo path + branch| CLI
