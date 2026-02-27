@@ -4,6 +4,13 @@ repo_checkout.py
 Clones (or updates) an external Git repository into the local `workdir/` folder.
 The workdir is listed in .gitignore and is never committed to this repository.
 
+After the specified branch is checked out a new local branch is automatically
+created with the naming convention:
+
+    sonarfixes/<YYYYMMDD_HHMMSS>
+
+This branch is the working branch on which Sonar fixes will be applied.
+
 Usage
 -----
     python src/repo_checkout.py --repo <url> --branch <branch> [--pat <token>] [--workdir <path>]
@@ -22,6 +29,7 @@ Arguments
 import argparse
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -77,6 +85,50 @@ def safe_display_url(repo_url: str) -> str:
     return re.sub(r"(https?://)([^@]+)@", r"\1***@", repo_url)
 
 
+def make_sonarfix_branch_name(timestamp: datetime | None = None) -> str:
+    """
+    Generate a unique Sonar-fix branch name based on the current UTC timestamp.
+
+    Format:  sonarfixes/<YYYYMMDD_HHMMSS>
+
+    Parameters
+    ----------
+    timestamp : datetime | None
+        Explicit datetime to use (UTC).  Defaults to ``datetime.now(timezone.utc)``.
+        Injecting the timestamp makes the function deterministic in tests.
+
+    Returns
+    -------
+    str
+        Branch name, e.g. ``sonarfixes/20260227_153042``.
+    """
+    if timestamp is None:
+        timestamp = datetime.now(timezone.utc)
+    return f"sonarfixes/{timestamp.strftime('%Y%m%d_%H%M%S')}"
+
+
+def create_sonarfix_branch(repo: "Repo", branch_name: str) -> str:
+    """
+    Create a new local branch *branch_name* in *repo* from the current HEAD
+    and check it out immediately.
+
+    Parameters
+    ----------
+    repo : git.Repo
+        An already-open GitPython Repo object.
+    branch_name : str
+        Name of the new branch to create (e.g. ``sonarfixes/20260227_153042``).
+
+    Returns
+    -------
+    str
+        The name of the newly created and checked-out branch.
+    """
+    repo.git.checkout("-b", branch_name)
+    print(f"[OK] Created and checked out new branch '{branch_name}'.")
+    return branch_name
+
+
 def resolve_clone_target(workdir: Path, repo_url: str) -> Path:
     """
     Derive a sub-folder name from the repository URL so that multiple repos
@@ -102,9 +154,11 @@ def checkout_repo(
     branch: str,
     pat: str | None = None,
     workdir: Path | None = None,
-) -> Path:
+) -> tuple[Path, str]:
     """
     Clone *repo_url* at *branch* into *workdir*, optionally using *pat* for auth.
+    After checking out *branch* a new local branch ``sonarfixes/<timestamp>`` is
+    created automatically and checked out ready for fixes to be applied.
 
     If the target directory already contains a valid Git repository it is
     updated (fetch + checkout) rather than re-cloned from scratch.
@@ -123,8 +177,10 @@ def checkout_repo(
 
     Returns
     -------
-    Path
-        Absolute path to the cloned repository on disk.
+    tuple[Path, str]
+        ``(clone_path, fix_branch_name)`` where *clone_path* is the absolute
+        path to the cloned repository and *fix_branch_name* is the newly
+        created ``sonarfixes/<timestamp>`` branch name.
     """
     # Default workdir is two levels up from this file (project root) / workdir
     project_root = Path(__file__).resolve().parent.parent
@@ -151,7 +207,8 @@ def checkout_repo(
             repo.git.checkout(branch)
             repo.git.pull("origin", branch)
             print(f"[OK] Branch '{branch}' updated successfully.")
-            return target_dir.resolve()
+            fix_branch = create_sonarfix_branch(repo, make_sonarfix_branch_name())
+            return target_dir.resolve(), fix_branch
         except InvalidGitRepositoryError:
             print(
                 f"[WARN] '{target_dir}' exists but is not a valid Git repo. "
@@ -163,7 +220,7 @@ def checkout_repo(
     # ---- Fresh clone -----------------------------------------------------
     print(f"[INFO] Cloning {display_url} (branch: {branch}) into '{target_dir}' ...")
     try:
-        Repo.clone_from(
+        repo = Repo.clone_from(
             effective_url,
             target_dir,
             branch=branch,
@@ -174,7 +231,8 @@ def checkout_repo(
         sys.exit(1)
 
     print(f"[OK] Repository cloned to '{target_dir}'.")
-    return target_dir.resolve()
+    fix_branch = create_sonarfix_branch(repo, make_sonarfix_branch_name())
+    return target_dir.resolve(), fix_branch
 
 
 # ---------------------------------------------------------------------------
@@ -225,14 +283,15 @@ def main() -> None:
 
     workdir = Path(args.workdir) if args.workdir else None
 
-    clone_path = checkout_repo(
+    clone_path, fix_branch = checkout_repo(
         repo_url=args.repo,
         branch=args.branch,
         pat=args.pat,
         workdir=workdir,
     )
 
-    print(f"\nRepository is available at: {clone_path}")
+    print(f"\nRepository is available at : {clone_path}")
+    print(f"Sonar-fix branch           : {fix_branch}")
 
 
 if __name__ == "__main__":

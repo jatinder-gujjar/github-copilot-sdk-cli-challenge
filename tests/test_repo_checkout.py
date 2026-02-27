@@ -22,10 +22,91 @@ from repo_checkout import (
     safe_display_url,
     resolve_clone_target,
     checkout_repo,
+    make_sonarfix_branch_name,
+    create_sonarfix_branch,
     parse_args,
 )
 
 from git import GitCommandError, InvalidGitRepositoryError
+
+
+# ===========================================================================
+# make_sonarfix_branch_name
+# ===========================================================================
+
+class TestMakeSonarfixBranchName:
+    """Tests for make_sonarfix_branch_name()."""
+
+    def test_prefix_is_sonarfixes(self):
+        name = make_sonarfix_branch_name()
+        assert name.startswith("sonarfixes/")
+
+    def test_format_with_explicit_timestamp(self):
+        from datetime import datetime, timezone
+        ts = datetime(2026, 2, 27, 15, 30, 42, tzinfo=timezone.utc)
+        name = make_sonarfix_branch_name(ts)
+        assert name == "sonarfixes/20260227_153042"
+
+    def test_timestamp_segment_has_correct_length(self):
+        name = make_sonarfix_branch_name()
+        # sonarfixes/<YYYYMMDD_HHMMSS>  =>  15 chars after the slash
+        _, ts = name.split("/")
+        assert len(ts) == 15  # 8 + 1 + 6
+
+    def test_timestamp_segment_format_is_YYYYMMDD_HHMMSS(self):
+        import re
+        name = make_sonarfix_branch_name()
+        _, ts = name.split("/")
+        assert re.match(r"\d{8}_\d{6}", ts), f"Unexpected format: {ts}"
+
+    def test_two_successive_calls_may_differ(self):
+        import time
+        n1 = make_sonarfix_branch_name()
+        time.sleep(1)
+        n2 = make_sonarfix_branch_name()
+        # Both must be valid even if they happen to be equal within the same second
+        assert n1.startswith("sonarfixes/")
+        assert n2.startswith("sonarfixes/")
+
+    def test_default_uses_utc(self):
+        from datetime import datetime, timezone
+        before = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        name = make_sonarfix_branch_name()
+        after = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        _, ts = name.split("/")
+        # The generated timestamp must fall between before and after (inclusive)
+        assert before <= ts <= after
+
+
+# ===========================================================================
+# create_sonarfix_branch
+# ===========================================================================
+
+class TestCreateSonarfixBranch:
+    """Tests for create_sonarfix_branch()."""
+
+    def test_calls_git_checkout_minus_b(self):
+        mock_repo = MagicMock()
+        create_sonarfix_branch(mock_repo, "sonarfixes/20260227_153042")
+        mock_repo.git.checkout.assert_called_once_with("-b", "sonarfixes/20260227_153042")
+
+    def test_returns_branch_name(self):
+        mock_repo = MagicMock()
+        result = create_sonarfix_branch(mock_repo, "sonarfixes/20260227_153042")
+        assert result == "sonarfixes/20260227_153042"
+
+    def test_prints_ok_message(self, capsys):
+        mock_repo = MagicMock()
+        create_sonarfix_branch(mock_repo, "sonarfixes/20260227_153042")
+        captured = capsys.readouterr()
+        assert "[OK]" in captured.out
+        assert "sonarfixes/20260227_153042" in captured.out
+
+    def test_git_error_propagates(self):
+        mock_repo = MagicMock()
+        mock_repo.git.checkout.side_effect = GitCommandError("checkout", 128)
+        with pytest.raises(GitCommandError):
+            create_sonarfix_branch(mock_repo, "sonarfixes/20260227_153042")
 
 
 # ===========================================================================
@@ -171,8 +252,10 @@ class TestResolveCloneTarget:
 class TestCheckoutRepoFreshClone:
     """Tests for checkout_repo() when the target directory does not yet exist."""
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_fresh_clone_calls_clone_from(self, mock_repo_cls, tmp_path):
+    def test_fresh_clone_calls_clone_from(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
 
         checkout_repo(
@@ -186,8 +269,10 @@ class TestCheckoutRepoFreshClone:
         assert args[0] == "https://github.com/org/repo.git"
         assert kwargs.get("branch") == "main" or args[2] == "main"
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_fresh_clone_with_pat_injects_token(self, mock_repo_cls, tmp_path):
+    def test_fresh_clone_with_pat_injects_token(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
 
         checkout_repo(
@@ -200,8 +285,10 @@ class TestCheckoutRepoFreshClone:
         args, _ = mock_repo_cls.clone_from.call_args
         assert "secrettoken" in args[0]
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_fresh_clone_without_pat_uses_original_url(self, mock_repo_cls, tmp_path):
+    def test_fresh_clone_without_pat_uses_original_url(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
 
         checkout_repo(
@@ -214,8 +301,10 @@ class TestCheckoutRepoFreshClone:
         args, _ = mock_repo_cls.clone_from.call_args
         assert args[0] == "https://github.com/org/repo.git"
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_fresh_clone_returns_resolved_path(self, mock_repo_cls, tmp_path):
+    def test_fresh_clone_returns_tuple_of_path_and_branch(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
 
         result = checkout_repo(
@@ -224,12 +313,17 @@ class TestCheckoutRepoFreshClone:
             workdir=tmp_path,
         )
 
-        assert isinstance(result, Path)
-        assert result.is_absolute()
-        assert "my-project" in str(result)
+        assert isinstance(result, tuple)
+        clone_path, fix_branch = result
+        assert isinstance(clone_path, Path)
+        assert clone_path.is_absolute()
+        assert "my-project" in str(clone_path)
+        assert fix_branch == "sonarfixes/20260227_000000"
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_fresh_clone_creates_workdir_if_missing(self, mock_repo_cls, tmp_path):
+    def test_fresh_clone_creates_workdir_if_missing(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
         new_workdir = tmp_path / "deep" / "nested" / "workdir"
 
@@ -240,6 +334,21 @@ class TestCheckoutRepoFreshClone:
         )
 
         assert new_workdir.exists()
+
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.Repo")
+    def test_fresh_clone_creates_sonarfix_branch_after_clone(self, mock_repo_cls, _mock_name, mock_create, tmp_path):
+        cloned_repo_mock = MagicMock()
+        mock_repo_cls.clone_from.return_value = cloned_repo_mock
+
+        checkout_repo(
+            repo_url="https://github.com/org/repo.git",
+            branch="main",
+            workdir=tmp_path,
+        )
+
+        mock_create.assert_called_once_with(cloned_repo_mock, "sonarfixes/20260227_000000")
 
 
 # ===========================================================================
@@ -284,8 +393,10 @@ class TestCheckoutRepoCloneFailure:
 class TestCheckoutRepoUpdate:
     """Tests for checkout_repo() when target_dir already has a valid Git repo."""
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_existing_repo_is_updated_not_recloned(self, mock_repo_cls, tmp_path):
+    def test_existing_repo_is_updated_not_recloned(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         # Create the target directory so the "exists" check passes
         target_dir = tmp_path / "repo"
         target_dir.mkdir()
@@ -307,8 +418,10 @@ class TestCheckoutRepoUpdate:
         mock_origin.fetch.assert_called_once()
         mock_repo_instance.git.checkout.assert_called_once_with("main")
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_existing_repo_updates_remote_url_with_pat(self, mock_repo_cls, tmp_path):
+    def test_existing_repo_updates_remote_url_with_pat(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         target_dir = tmp_path / "repo"
         target_dir.mkdir()
 
@@ -327,8 +440,10 @@ class TestCheckoutRepoUpdate:
         set_url_call_args = mock_origin.set_url.call_args[0][0]
         assert "newtoken" in set_url_call_args
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_existing_repo_pulls_correct_branch(self, mock_repo_cls, tmp_path):
+    def test_existing_repo_pulls_correct_branch(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         target_dir = tmp_path / "repo"
         target_dir.mkdir()
 
@@ -345,6 +460,46 @@ class TestCheckoutRepoUpdate:
 
         mock_repo_instance.git.pull.assert_called_once_with("origin", "feature/my-branch")
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.Repo")
+    def test_existing_repo_creates_sonarfix_branch(self, mock_repo_cls, _mock_name, mock_create, tmp_path):
+        target_dir = tmp_path / "repo"
+        target_dir.mkdir()
+
+        mock_repo_instance = MagicMock()
+        mock_repo_instance.remotes.origin = MagicMock()
+        mock_repo_cls.return_value = mock_repo_instance
+
+        clone_path, fix_branch = checkout_repo(
+            repo_url="https://github.com/org/repo.git",
+            branch="main",
+            workdir=tmp_path,
+        )
+
+        mock_create.assert_called_once_with(mock_repo_instance, "sonarfixes/20260227_000000")
+        assert fix_branch == "sonarfixes/20260227_000000"
+
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.Repo")
+    def test_existing_repo_returns_tuple(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
+        target_dir = tmp_path / "repo"
+        target_dir.mkdir()
+
+        mock_repo_instance = MagicMock()
+        mock_repo_instance.remotes.origin = MagicMock()
+        mock_repo_cls.return_value = mock_repo_instance
+
+        result = checkout_repo(
+            repo_url="https://github.com/org/repo.git",
+            branch="main",
+            workdir=tmp_path,
+        )
+
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+
 
 # ===========================================================================
 # checkout_repo — existing directory that is NOT a git repo
@@ -360,11 +515,6 @@ class TestCheckoutRepoInvalidExistingDir:
         # A stray file inside to verify the directory is wiped
         (target_dir / "junk.txt").write_text("junk")
 
-        # First Repo() call raises InvalidGitRepositoryError; clone_from succeeds
-        mock_repo_cls.side_effect = [InvalidGitRepositoryError("not a repo")]
-        mock_repo_cls.clone_from = MagicMock(return_value=MagicMock())
-
-        # Reset side_effect after the first call so clone_from doesn't inherit it
         def repo_factory(path):
             raise InvalidGitRepositoryError("not a repo")
 
@@ -372,15 +522,15 @@ class TestCheckoutRepoInvalidExistingDir:
             p.side_effect = repo_factory
             p.clone_from = MagicMock(return_value=MagicMock())
 
-            checkout_repo(
-                repo_url="https://github.com/org/repo.git",
-                branch="main",
-                workdir=tmp_path,
-            )
+            with patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000"):
+                with patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000"):
+                    checkout_repo(
+                        repo_url="https://github.com/org/repo.git",
+                        branch="main",
+                        workdir=tmp_path,
+                    )
 
             p.clone_from.assert_called_once()
-            # Directory should have been removed then recreated by clone_from
-            # (in real usage clone_from creates it; here we just assert it was called)
 
 
 # ===========================================================================
@@ -390,19 +540,18 @@ class TestCheckoutRepoInvalidExistingDir:
 class TestCheckoutRepoDefaultWorkdir:
     """Tests that the default workdir resolves to <project_root>/workdir."""
 
+    @patch("repo_checkout.create_sonarfix_branch", return_value="sonarfixes/20260227_000000")
+    @patch("repo_checkout.make_sonarfix_branch_name", return_value="sonarfixes/20260227_000000")
     @patch("repo_checkout.Repo")
-    def test_default_workdir_is_project_root_workdir(self, mock_repo_cls, tmp_path):
+    def test_default_workdir_is_project_root_workdir(self, mock_repo_cls, _mock_name, _mock_create, tmp_path):
         mock_repo_cls.clone_from.return_value = MagicMock()
 
-        # Patch Path(__file__).resolve().parent.parent to a known tmp location
         fake_src = tmp_path / "src"
         fake_src.mkdir()
         fake_file = fake_src / "repo_checkout.py"
         fake_file.touch()
 
         with patch("repo_checkout.Path") as mock_path_cls:
-            # We only need to intercept the __file__ resolution; everything else
-            # should use real Path behaviour, so use the real Path for non-__file__ calls
             real_path = Path
 
             def path_side_effect(arg=None):
@@ -414,13 +563,10 @@ class TestCheckoutRepoDefaultWorkdir:
 
             mock_path_cls.side_effect = path_side_effect
 
-            # Just verify no exception is raised with workdir=None (integration-style)
-            # We exercise the None branch rather than the explicit workdir branch
-            # by calling with an explicit tmp_path to keep the test hermetic
             result = checkout_repo(
                 repo_url="https://github.com/org/repo.git",
                 branch="main",
-                workdir=tmp_path,   # explicit; default-path branch tested via unit below
+                workdir=tmp_path,
             )
             assert result is not None
 
