@@ -1,6 +1,9 @@
 # Runtime dependencies
 gitpython>=3.1.40
 requests>=2.32.0
+openpyxl>=3.1.0          # Excel workbook reading
+github-copilot-sdk>=0.1.0 # GitHub Copilot SDK for AI-powered fixes
+pyyaml>=6.0.0            # Settings / config file loading
 
 # Development / testing
 pytest>=8.0.0

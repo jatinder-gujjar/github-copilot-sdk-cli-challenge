@@ -389,98 +389,255 @@ graph TB
 
 ### Prerequisites
 
+**Python 3.11+** and the **GitHub Copilot CLI** must both be installed and
+authenticated before running the platform.
+
 ```bash
+# 1. Install Python dependencies
 pip install -r requirements.txt
+
+# 2. Ensure the Copilot CLI is on your PATH and authenticated
+#    See: https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli
+copilot auth login
 ```
-
-### Cloning a Target Repository (`src/repo_checkout.py`)
-
-Use this script to clone an external repository into the local `workdir/` directory.
-The `workdir/` is listed in `.gitignore` and is **never committed** to this repository.
-
-```
-usage: repo_checkout.py [-h] --repo URL --branch BRANCH [--pat TOKEN] [--workdir PATH]
-
-arguments:
-  --repo    URL or path of the remote repository to clone
-  --branch  Branch name to checkout
-  --pat     (Optional) Personal Access Token for HTTPS authentication
-  --workdir (Optional) Custom path for the working directory (default: ./workdir)
-```
-
-**Examples**
-
-Public repository (no token needed):
-
-```bash
-python src/repo_checkout.py \
-  --repo https://github.com/org/my-repo.git \
-  --branch main
-```
-
-Private repository using a PAT:
-
-```bash
-python src/repo_checkout.py \
-  --repo https://github.com/org/private-repo.git \
-  --branch develop \
-  --pat ghp_xxxxxxxxxxxxxxxxxxxx
-```
-
-Azure DevOps repository:
-
-```bash
-python src/repo_checkout.py \
-  --repo https://dev.azure.com/myorg/myproject/_git/myrepo \
-  --branch feature/my-branch \
-  --pat <azure-devops-pat>
-```
-
-Custom workdir:
-
-```bash
-python src/repo_checkout.py \
-  --repo https://github.com/org/repo.git \
-  --branch main \
-  --workdir /tmp/my-workdir
-```
-
-> **Note:** If the target repo already exists inside `workdir/` it is fetched and updated rather than re-cloned.
 
 ---
 
-## Repository Structure (Proposed)
+### Running the Auto-Fix Pipeline (`src/sonar_autofix.py`)
+
+This is the **main entry-point**.  It reads the Excel workbook, clones the
+target repository, invokes the GitHub Copilot SDK to fix each issue rule-by-rule,
+commits the fixes, and opens a Pull Request.
 
 ```
-sdk-challenge/
-├── README.md                    ← this file (architecture diagrams)
-├── requirements.txt             ← Python dependencies (gitpython, …)
+usage: sonar_autofix.py [-h]
+       --excel PATH --repo URL --branch BRANCH
+       [--pat TOKEN] [--github-token TOKEN]
+       [--model MODEL] [--timeout SECONDS]
+       [--rules KEY,KEY,...] [--severity LEVEL]
+       [--workdir PATH] [--pr-title TITLE] [--pr-body BODY]
+       [--log-level LEVEL]
+```
+
+#### Minimal run (public repo, all rules, default model)
+
+```bash
+python src/sonar_autofix.py \
+  --excel  data/issues.xlsx \
+  --repo   https://github.com/org/my-repo.git \
+  --branch main
+```
+
+#### Private repo with a PAT (recommended for most setups)
+
+```bash
+python src/sonar_autofix.py \
+  --excel  data/issues.xlsx \
+  --repo   https://github.com/org/private-repo.git \
+  --branch develop \
+  --pat    ghp_xxxxxxxxxxxxxxxxxxxx
+```
+
+#### Specify a Copilot model
+
+Pass any model available in your Copilot subscription.  Omit `--model` (or use
+`auto`) to let the Copilot CLI choose the configured default.
+
+```bash
+python src/sonar_autofix.py \
+  --excel  data/issues.xlsx \
+  --repo   https://github.com/org/my-repo.git \
+  --branch main \
+  --pat    ghp_xxxxxxxxxxxxxxxxxxxx \
+  --model  claude-sonnet-4-5      # or: gpt-4o, gpt-4-turbo, auto
+```
+
+#### Fix only specific rules
+
+```bash
+python src/sonar_autofix.py \
+  --excel  data/issues.xlsx \
+  --repo   https://github.com/org/my-repo.git \
+  --branch main \
+  --pat    ghp_xxxxxxxxxxxxxxxxxxxx \
+  --rules  cs-S1006,cs-S1110,cs-S1116
+```
+
+#### Apply a severity threshold (skip lower-priority issues)
+
+```bash
+python src/sonar_autofix.py \
+  --excel    data/issues.xlsx \
+  --repo     https://github.com/org/my-repo.git \
+  --branch   main \
+  --pat      ghp_xxxxxxxxxxxxxxxxxxxx \
+  --severity MAJOR    # only fix MAJOR, CRITICAL, and BLOCKER issues
+```
+
+#### Full example with all common options
+
+```bash
+python src/sonar_autofix.py \
+  --excel         data/issues.xlsx \
+  --repo          https://github.com/org/my-repo.git \
+  --branch        main \
+  --pat           ghp_xxxxxxxxxxxxxxxxxxxx \
+  --github-token  ghp_xxxxxxxxxxxxxxxxxxxx \   # separate SDK token (optional)
+  --model         claude-sonnet-4-5 \
+  --rules         cs-S1006,cs-S1110 \
+  --severity      MINOR \
+  --timeout       600 \                        # 10 min per-issue timeout
+  --workdir       ./workdir \
+  --pr-title      "fix(sonar): automated fixes for Sprint 42" \
+  --log-level     DEBUG
+```
+
+#### Argument reference
+
+| Argument | Required | Description |
+|---|---|---|
+| `--excel PATH` | ✅ | Path to the `.xlsx` SonarQube issue export |
+| `--repo URL` | ✅ | HTTPS clone URL of the target repository |
+| `--branch BRANCH` | ✅ | Branch to check out and target as the PR base |
+| `--pat TOKEN` | — | GitHub PAT — used to clone private repos, push the fix branch, and create the PR |
+| `--github-token TOKEN` | — | Separate GitHub OAuth token for the Copilot SDK (falls back to `--pat`) |
+| `--model MODEL` | — | Copilot model (e.g. `claude-sonnet-4-5`, `gpt-4o`). Omit or use `auto` for the CLI default |
+| `--timeout SECONDS` | — | Per-issue agent timeout in seconds (default: `300`) |
+| `--rules KEY,...` | — | Comma-separated rule keys to process. Omit to fix all rules |
+| `--severity LEVEL` | — | Minimum severity: `INFO` \| `MINOR` \| `MAJOR` \| `CRITICAL` \| `BLOCKER` |
+| `--workdir PATH` | — | Root directory for cloned repos (default: `./workdir`) |
+| `--pr-title TITLE` | — | Custom PR title (auto-generated when omitted) |
+| `--pr-body BODY` | — | Custom PR body in Markdown (auto-generated when omitted) |
+| `--log-level LEVEL` | — | Python log level: `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` (default: `INFO`) |
+
+#### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | All issues fixed successfully (or no actionable issues found) |
+| `1` | Pipeline completed but at least one issue could not be fixed |
+| `2` | Fatal error (bad arguments, clone failure, Copilot SDK not installed, etc.) |
+
+---
+
+### Configuration file (`config/settings.yaml`)
+
+Default values for model, severity threshold, timeouts, and PR labels can be
+set in `config/settings.yaml`.  CLI arguments always take precedence over the
+config file.
+
+```yaml
+copilot:
+  model: auto                   # or: claude-sonnet-4-5, gpt-4o, …
+  issue_timeout_seconds: 300
+
+filtering:
+  severity_threshold: MINOR
+  allowed_rules: []             # empty = all rules
+  open_statuses: [OPEN, CONFIRMED]
+
+git:
+  workdir: ./workdir
+  shallow_clone: true
+
+pull_request:
+  title: ""                     # empty = auto-generate
+  body: ""
+  labels: [sonar-autofix, automated]
+
+logging:
+  level: INFO
+```
+
+---
+
+### Running individual pipeline steps
+
+These lower-level scripts can be used stand-alone for testing or debugging.
+
+#### Step 1 — Clone a repository (`src/repo_checkout.py`)
+
+```bash
+python src/repo_checkout.py \
+  --repo   https://github.com/org/my-repo.git \
+  --branch main \
+  [--pat   ghp_xxxxxxxxxxxxxxxxxxxx] \
+  [--workdir ./workdir]
+```
+
+Clones the repository into `workdir/<repo-name>/`, checks out `<branch>`, and
+creates a `sonarfixes/<timestamp>` working branch ready for fixes.
+
+> If the target directory already contains a valid Git clone it is fetched and
+> updated rather than re-cloned.
+
+#### Step 2 — Publish fixes and open a PR (`src/pr_publisher.py`)
+
+```bash
+python src/pr_publisher.py \
+  --clone-dir     ./workdir/my-repo \
+  --repo-url      https://github.com/org/my-repo.git \
+  --fix-branch    sonarfixes/20260227_153042 \
+  --base-branch   main \
+  --commit-message "fix: apply sonarqube auto-fixes" \
+  [--pat          ghp_xxxxxxxxxxxxxxxxxxxx] \
+  [--pr-title     "Sonar auto-fixes"] \
+  [--pr-body      "Automated fixes applied."]
+```
+
+Stages all changes, commits, pushes the fix branch, and opens a Pull Request.
+Supports both GitHub and Azure DevOps.
+
+---
+
+### Running the tests
+
+```bash
+pytest
+```
+
+All 136 tests should pass with no external services required (the GitHub
+Copilot SDK is mocked in the test suite).
+
+```bash
+# Run a specific test module
+pytest tests/test_excel_reader.py -v
+pytest tests/test_component_parser.py -v
+pytest tests/test_sonar_fix_engine.py -v
+```
+
+---
+
+## Repository Structure
+
+```
+github-copilot-sdk-cli-challenge/
+├── README.md                        ← this file
+├── requirements.txt                 ← Python dependencies
+├── pytest.ini                       ← test configuration
 ├── config/
-│   ├── settings.yaml            ← thresholds, allow-list, retry config, git credentials
-│   └── rules-allowlist.txt      ← Sonar rule keys eligible for auto-fix
+│   └── settings.yaml                ← default settings (model, severity, etc.)
 ├── data/
-│   └── issues.xlsx              ← Excel workbook (Sheet1: Instructions,
-│                                   Sheet2: Rules, Sheet3…N: per-rule issues)
+│   └── issues.xlsx                  ← SonarQube Excel export
+│                                       Sheet 1: Instructions (ignored)
+│                                       Sheet 2: Rules master list
+│                                       Sheet 3…N: per-rule issues
 ├── src/
-│   ├── repo_checkout.py         ← CLI tool: clone/update an external repo into workdir/
+│   ├── sonar_autofix.py             ← ★ MAIN CLI entry-point
+│   ├── repo_checkout.py             ← Step 1: clone/update target repo
+│   ├── pr_publisher.py              ← Step 3: commit, push, open PR
 │   ├── ingestion/
-│   │   ├── excel_reader.py      ← ExcelReader — reads Rules sheet + per-rule sheets
-│   │   └── component_parser.py  ← ComponentParser — parses component field into
-│   │                               repo URL, branch, and file path
-│   ├── orchestration/
-│   │   ├── orchestrator.py      ← IssueOrchestrator
-│   │   └── issue_filter.py      ← IssueFilter
+│   │   ├── excel_reader.py          ← reads Rules sheet + per-rule sheets
+│   │   └── component_parser.py      ← parses component field → repo URL + file path
 │   ├── execution/
-│   │   ├── git_manager.py       ← GitManager — clones target repo, creates fix branch
-│   │   ├── ghcp_cli_adapter.py  ← GHCPCLIAdapter (wraps SDK CLI)
-│   │   └── patch_validator.py   ← PatchValidator
-│   └── output/
-│       ├── pr_generator.py      ← PRGenerator — opens PR on target repo
-│       ├── excel_writer.py      ← ExcelWriter — updates per-rule sheet rows
-│       └── logger.py            ← structured logging
-├── workdir/                     ← cloned repos land here — GITIGNORED
+│   │   └── sonar_fix_engine.py      ← GitHub Copilot SDK integration
+│   └── orchestration/
+│       └── orchestrator.py          ← end-to-end pipeline coordinator
 ├── tests/
-└── .github/
-    └── workflows/
-        └── autofix-pipeline.yml ← CI/CD pipeline definition
+│   ├── test_repo_checkout.py
+│   ├── test_pr_publisher.py
+│   ├── test_excel_reader.py
+│   ├── test_component_parser.py
+│   └── test_sonar_fix_engine.py
+└── workdir/                         ← cloned repos land here — GITIGNORED
 ```
