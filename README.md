@@ -385,11 +385,76 @@ graph TB
 
 ---
 
+## Setup & Usage
+
+### Prerequisites
+
+```bash
+pip install -r requirements.txt
+```
+
+### Cloning a Target Repository (`src/repo_checkout.py`)
+
+Use this script to clone an external repository into the local `workdir/` directory.
+The `workdir/` is listed in `.gitignore` and is **never committed** to this repository.
+
+```
+usage: repo_checkout.py [-h] --repo URL --branch BRANCH [--pat TOKEN] [--workdir PATH]
+
+arguments:
+  --repo    URL or path of the remote repository to clone
+  --branch  Branch name to checkout
+  --pat     (Optional) Personal Access Token for HTTPS authentication
+  --workdir (Optional) Custom path for the working directory (default: ./workdir)
+```
+
+**Examples**
+
+Public repository (no token needed):
+
+```bash
+python src/repo_checkout.py \
+  --repo https://github.com/org/my-repo.git \
+  --branch main
+```
+
+Private repository using a PAT:
+
+```bash
+python src/repo_checkout.py \
+  --repo https://github.com/org/private-repo.git \
+  --branch develop \
+  --pat ghp_xxxxxxxxxxxxxxxxxxxx
+```
+
+Azure DevOps repository:
+
+```bash
+python src/repo_checkout.py \
+  --repo https://dev.azure.com/myorg/myproject/_git/myrepo \
+  --branch feature/my-branch \
+  --pat <azure-devops-pat>
+```
+
+Custom workdir:
+
+```bash
+python src/repo_checkout.py \
+  --repo https://github.com/org/repo.git \
+  --branch main \
+  --workdir /tmp/my-workdir
+```
+
+> **Note:** If the target repo already exists inside `workdir/` it is fetched and updated rather than re-cloned.
+
+---
+
 ## Repository Structure (Proposed)
 
 ```
 sdk-challenge/
 ├── README.md                    ← this file (architecture diagrams)
+├── requirements.txt             ← Python dependencies (gitpython, …)
 ├── config/
 │   ├── settings.yaml            ← thresholds, allow-list, retry config, git credentials
 │   └── rules-allowlist.txt      ← Sonar rule keys eligible for auto-fix
@@ -397,6 +462,7 @@ sdk-challenge/
 │   └── issues.xlsx              ← Excel workbook (Sheet1: Instructions,
 │                                   Sheet2: Rules, Sheet3…N: per-rule issues)
 ├── src/
+│   ├── repo_checkout.py         ← CLI tool: clone/update an external repo into workdir/
 │   ├── ingestion/
 │   │   ├── excel_reader.py      ← ExcelReader — reads Rules sheet + per-rule sheets
 │   │   └── component_parser.py  ← ComponentParser — parses component field into
@@ -412,6 +478,7 @@ sdk-challenge/
 │       ├── pr_generator.py      ← PRGenerator — opens PR on target repo
 │       ├── excel_writer.py      ← ExcelWriter — updates per-rule sheet rows
 │       └── logger.py            ← structured logging
+├── workdir/                     ← cloned repos land here — GITIGNORED
 ├── tests/
 └── .github/
     └── workflows/
