@@ -315,49 +315,64 @@ class Orchestrator:
 
         # ---------------------------------------------------------------
         # Step 6 — Push fix branch and open PR targeting --branch
+        # Always push the branch (even if no fixes succeeded) so the work
+        # is not lost, and create a PR when a token is available.
         # ---------------------------------------------------------------
         any_fixed = any(o.fixed for o in all_outcomes)
         pr_url = ""
 
-        if any_fixed:
-            pr_title = cfg.pr_title or _default_pr_title(fix_branch, all_outcomes)
-            pr_body = cfg.pr_body or _default_pr_body(fix_branch, cfg.branch, all_outcomes)
-            logger.info(
-                "[Step 6] Creating PR from '%s' → '%s' on %s.",
-                fix_branch, cfg.branch, cfg.repo_url,
+        if not any_fixed:
+            logger.warning(
+                "[Orchestrator] No issues were marked as successfully fixed. "
+                "Branch will still be pushed for manual review."
             )
 
-            try:
-                from pr_publisher import publish_and_create_pr
-                pr_url = publish_and_create_pr(
-                    clone_dir=clone_path,
+        # Prefer github_token over pat for API calls; both are acceptable PATs.
+        effective_pr_token = cfg.github_token or cfg.pat
+
+        pr_title = cfg.pr_title or _default_pr_title(fix_branch, all_outcomes)
+        pr_body = cfg.pr_body or _default_pr_body(fix_branch, cfg.branch, all_outcomes)
+
+        logger.info(
+            "[Step 6] Pushing fix branch '%s' and creating PR → '%s' on %s.",
+            fix_branch, cfg.branch, cfg.repo_url,
+        )
+
+        try:
+            from pr_publisher import publish_and_create_pr
+            pr_url = publish_and_create_pr(
+                clone_dir=clone_path,
+                repo_url=cfg.repo_url,
+                fix_branch=fix_branch,
+                base_branch=cfg.branch,
+                commit_message="chore: final auto-fix batch commit",
+                pr_title=pr_title,
+                pr_body=pr_body,
+                pat=effective_pr_token,
+            )
+        except ValueError as exc:
+            # No uncommitted changes remain — all commits were done per rule.
+            logger.info(
+                "[Orchestrator] No uncommitted changes remain at push time: %s", exc
+            )
+            # Still push the already-committed branch and open the PR.
+            from pr_publisher import push_fix_branch, create_pull_request
+            push_fix_branch(clone_path, fix_branch, repo_url=cfg.repo_url, pat=effective_pr_token)
+            if effective_pr_token:
+                pr_url = create_pull_request(
                     repo_url=cfg.repo_url,
                     fix_branch=fix_branch,
                     base_branch=cfg.branch,
-                    commit_message="chore: final auto-fix batch commit",
-                    pr_title=pr_title,
-                    pr_body=pr_body,
-                    pat=cfg.pat,
+                    title=pr_title,
+                    body=pr_body,
+                    pat=effective_pr_token,
                 )
-            except ValueError as exc:
-                # Nothing left to commit (all commits already done per rule)
-                logger.info(
-                    "[Orchestrator] No uncommitted changes remain at push time: %s", exc
+            else:
+                logger.warning(
+                    "[Step 6] No PAT or GitHub token provided — branch was pushed but "
+                    "PR was NOT created. Re-run with --pat <token> or --github-token <token> "
+                    "to enable automatic PR creation."
                 )
-                # Still push the branch and create PR
-                from pr_publisher import push_fix_branch, create_pull_request
-                push_fix_branch(clone_path, fix_branch, repo_url=cfg.repo_url, pat=cfg.pat)
-                if cfg.pat:
-                    pr_url = create_pull_request(
-                        repo_url=cfg.repo_url,
-                        fix_branch=fix_branch,
-                        base_branch=cfg.branch,
-                        title=pr_title,
-                        body=pr_body,
-                        pat=cfg.pat,
-                    )
-        else:
-            logger.warning("[Orchestrator] No issues were successfully fixed; skipping push/PR.")
 
         summary = RunSummary(
             clone_path=clone_path,
